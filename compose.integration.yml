@@ -1,0 +1,134 @@
+services:
+  travel:
+    image: ${COMPOSE_PROJECT_NAME:-travel-demo}-orch
+    pull_policy: never
+    command: ["uvicorn", "src.travel_api:app", "--host", "0.0.0.0", "--port", "8000"]
+    ports:
+      - "127.0.0.1:18082:8000"
+    depends_on:
+      - orch
+      - avia
+      - hotel
+      - transfer
+    restart: unless-stopped
+
+  orch:
+    ports: !override
+      - "127.0.0.1:${ORCH_PORT:-18081}:8000"
+    environment:
+      KAFKA_BOOTSTRAP_SERVERS: kafka:29092
+    depends_on:
+      kafka-init:
+        condition: service_completed_successfully
+
+  kafka:
+    image: apache/kafka:3.9.1
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+      KAFKA_LISTENERS: PLAINTEXT://0.0.0.0:29092,CONTROLLER://0.0.0.0:9093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:29092
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      KAFKA_HEAP_OPTS: "-Xms256m -Xmx512m"
+    healthcheck:
+      test: ["CMD-SHELL", "KAFKA_HEAP_OPTS='-Xms64m -Xmx128m' /opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:29092 >/dev/null 2>&1"]
+      interval: 5s
+      timeout: 15s
+      retries: 24
+
+  kafka-init:
+    image: apache/kafka:3.9.1
+    depends_on:
+      kafka: {condition: service_healthy}
+    environment:
+      KAFKA_HEAP_OPTS: "-Xms64m -Xmx128m"
+    entrypoint: ["/bin/bash", "-ec"]
+    command:
+      - |
+        for topic in ticket.reserve ticket.cancel ticket.reservation-status \
+          hotel.reserve hotel.cancel hotel.reservation-status \
+          transfer.booking transfer.booking.cancel transfer.booking-status transfer.cancellation-result; do
+          /opt/kafka/bin/kafka-topics.sh --bootstrap-server kafka:29092 \
+            --create --if-not-exists --topic "$$topic" --partitions 1 --replication-factor 1
+        done
+
+  avia:
+    build:
+      context: ../../avia
+      dockerfile: config/docker/Dockerfile
+    environment:
+      KAFKA_BROKER: kafka:29092
+    ports:
+      - "127.0.0.1:15065:8080"
+    depends_on:
+      postgres: {condition: service_healthy}
+      kafka-init: {condition: service_completed_successfully}
+    restart: unless-stopped
+
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: avia
+      POSTGRES_USER: avia_user
+      POSTGRES_PASSWORD: secret123
+    healthcheck: &pgcheck
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  hotel:
+    build: ../../hotel/hotel
+    command: sh -ec "alembic upgrade head && python -m scripts.seed && exec uvicorn app.main:app --host 0.0.0.0 --port 8000"
+    environment:
+      DB_URL: postgresql+asyncpg://hotel:hotel@hotel-db:5432/hotel
+      DB_SECRET_KEY: integration-test
+      ECHO: "false"
+      KAFKA_BOOTSTRAP_SERVERS: kafka:29092
+    ports:
+      - "127.0.0.1:14000:8000"
+    depends_on:
+      hotel-db: {condition: service_healthy}
+      kafka-init: {condition: service_completed_successfully}
+    restart: unless-stopped
+
+  hotel-db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: hotel
+      POSTGRES_USER: hotel
+      POSTGRES_PASSWORD: hotel
+    healthcheck: *pgcheck
+
+  transfer:
+    build: ../../transfer
+    environment:
+      DB_HOST: transfer-db
+      POSTGRES_DB: transfer
+      POSTGRES_USER: transfer
+      POSTGRES_PASSWORD: transfer
+      POSTGRES_PORT: 5432
+      CURRENCY: RUB
+      KAFKA_BOOTSTRAP_SERVERS: kafka:29092
+    ports:
+      - "127.0.0.1:8000:8000"
+    depends_on:
+      transfer-db: {condition: service_healthy}
+      kafka-init: {condition: service_completed_successfully}
+    restart: unless-stopped
+
+  transfer-db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: transfer
+      POSTGRES_USER: transfer
+      POSTGRES_PASSWORD: transfer
+    volumes:
+      - ../../transfer/db/init:/docker-entrypoint-initdb.d:ro
+    healthcheck: *pgcheck

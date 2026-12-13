@@ -1,0 +1,86 @@
+name: Travel services
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install . httpx
+      - run: python -m unittest discover -s tests
+      - run: bash -n deploy/release.sh
+      - run: docker compose -f compose.server.yml config --quiet
+        env:
+          ORCH_DB_PASSWORD: test
+          IMAGE_REF: travel:test
+
+  publish:
+    needs: test
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      digest: ${{ steps.build.outputs.digest }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Log in to GHCR
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: printf '%s' "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+      - uses: docker/build-push-action@v6
+        id: build
+        with:
+          context: .
+          push: true
+          tags: ghcr.io/tpu-orch/orch:sha-${{ github.sha }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/tpu-orch/orch
+            org.opencontainers.image.revision=${{ github.sha }}
+
+  deploy:
+    needs: publish
+    runs-on: ubuntu-latest
+    concurrency: travel-server
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - uses: actions/checkout@v4
+      - name: Deploy both services by digest
+        env:
+          SSH_HOST: ${{ vars.SSH_HOST }}
+          SSH_USER: ${{ vars.SSH_USER }}
+          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+          SSH_KNOWN_HOSTS: ${{ secrets.SSH_KNOWN_HOSTS }}
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          DIGEST: ${{ needs.publish.outputs.digest }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          current=$(git ls-remote origin refs/heads/main | cut -f1)
+          if [[ "$current" != "$GITHUB_SHA" ]]; then
+            echo "A newer commit is on main, skipping this deployment"
+            exit 0
+          fi
+          umask 077
+          printf '%s\n' "$SSH_PRIVATE_KEY" > "$RUNNER_TEMP/travel_key"
+          printf '%s\n' "$SSH_KNOWN_HOSTS" > "$RUNNER_TEMP/travel_hosts"
+          trap 'rm -f "$RUNNER_TEMP/travel_key" "$RUNNER_TEMP/travel_hosts"' EXIT
+          manifest=$(sha256sum compose.server.yml | cut -d' ' -f1)
+          printf '%s\n' "$DIGEST" "$GITHUB_ACTOR" "$manifest" "$TOKEN" |
+            ssh -T -i "$RUNNER_TEMP/travel_key" -o BatchMode=yes -o ConnectTimeout=20 \
+              -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$RUNNER_TEMP/travel_hosts" \
+              "$SSH_USER@$SSH_HOST" deploy
