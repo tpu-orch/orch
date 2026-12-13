@@ -1,49 +1,39 @@
-from typing import Any
-from uuid import UUID, uuid4
+from datetime import datetime
+from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel
 
-from src.models.status import (
-    BookingStatus,
-    OperationStatus,
-    ProviderReservationStatus,
-)
+from src.models.status import BookingStatus, OperationStatus
 
 
-class BookingOperation(BaseModel):
-    """Одна операция бронирования у выбранного провайдера."""
-
-    id: UUID = Field(
-        default_factory=uuid4,
-        description="Внутренний идентификатор операции оркестратора.",
-    )
-    provider_name: str = Field(
-        description="Имя провайдера, которому направляется операция.",
-    )
-    payload: dict[str, Any] = Field(
-        description="Данные для провайдера",
-    )
-    status: OperationStatus = Field(
-        default=OperationStatus.PENDING,
-        description="Внутреннее состояние обработки операции.",
-    )
-    provider_status: ProviderReservationStatus | None = Field(
-        default=None,
-        description="Последний статус операции, полученный от провайдера.",
-    )
+Service = Literal["ticket", "hotel", "transfer"]
 
 
-class Booking(BaseModel):
-    """Составное бронирование и состояние всех его операций."""
+class Error(BaseModel):
+    code: str
+    message: str
 
-    composite_booking_id: int | None = Field(
-        default=None,
-        description="Идентификатор составного бронирования, созданный оркестратором.",
-    )
-    status: BookingStatus = Field(
-        default=BookingStatus.PENDING,
-        description="Внутреннее состояние всего составного бронирования.",
-    )
-    operations: list[BookingOperation] = Field(
-        description="Операции бронирования, входящие в составное бронирование.",
-    )
+
+class BookingStep(BaseModel):
+    service: Service
+    status: OperationStatus = OperationStatus.NOT_STARTED
+    serviceBookingId: int | None = None
+    error: Error | None = None
+
+
+class BookingOperation(BookingStep):
+    payload: dict
+    deadline: datetime | None = None
+    next_send: datetime | None = None
+
+
+class CompositeBooking(BaseModel):
+    id: int
+    status: BookingStatus
+    createdAt: datetime
+    updatedAt: datetime
+    steps: list[BookingStep]
+
+
+class Booking(CompositeBooking):
+    steps: list[BookingOperation]

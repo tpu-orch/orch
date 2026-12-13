@@ -1,0 +1,60 @@
+name: travel
+
+services:
+  orch-db:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: orch
+      POSTGRES_USER: orch
+      POSTGRES_PASSWORD: ${ORCH_DB_PASSWORD:?Set a database password on the host}
+    volumes:
+      - orch-db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "orch", "-d", "orch"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  orch:
+    image: ${IMAGE_REF:?Set the release image}
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: postgresql+asyncpg://orch:${ORCH_DB_PASSWORD}@orch-db:5432/orch
+      KAFKA_BOOTSTRAP_SERVERS: kafka:29092
+      KAFKA_GROUP_ID: travel-orchestrator
+    networks: [default, avia]
+    depends_on:
+      orch-db:
+        condition: service_healthy
+    healthcheck: &api-health
+      test: ["CMD", "python", "-c", "from urllib.request import urlopen; urlopen('http://127.0.0.1:8000/openapi.json', timeout=3).close()"]
+      interval: 15s
+      start_period: 30s
+      timeout: 5s
+      retries: 5
+
+  travel:
+    image: ${IMAGE_REF:?Set the release image}
+    command: ["uvicorn", "src.travel_api:app", "--host", "0.0.0.0", "--port", "8000"]
+    restart: unless-stopped
+    environment:
+      ORCH_URL: http://orch:8000
+      AVIA_URL: http://avia-app-1:8080
+      HOTEL_URL: http://62.76.239.68:4000
+      TRANSFER_URL: http://62.76.239.68:8000
+    ports:
+      - "18082:8000"
+    networks: [default, avia]
+    depends_on:
+      orch:
+        condition: service_healthy
+    healthcheck: *api-health
+
+networks:
+  avia:
+    external: true
+    name: avia_default
+
+volumes:
+  orch-db:
