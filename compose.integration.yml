@@ -1,8 +1,7 @@
 services:
   travel:
-    image: ${COMPOSE_PROJECT_NAME:-travel-demo}-orch
-    pull_policy: never
-    command: ["uvicorn", "src.travel_api:app", "--host", "0.0.0.0", "--port", "8000"]
+    build:
+      context: ${CONTROLLER_CONTEXT:-../../controller}
     ports:
       - "127.0.0.1:18082:8000"
     depends_on:
@@ -84,7 +83,7 @@ services:
       retries: 20
 
   hotel:
-    build: ../../hotel/hotel
+    build: ${HOTEL_CONTEXT:-../../hotel/hotel}
     command: sh -ec "alembic upgrade head && python -m scripts.seed && exec uvicorn app.main:app --host 0.0.0.0 --port 8000"
     environment:
       DB_URL: postgresql+asyncpg://hotel:hotel@hotel-db:5432/hotel
@@ -107,7 +106,7 @@ services:
     healthcheck: *pgcheck
 
   transfer:
-    build: ../../transfer
+    build: ${TRANSFER_CONTEXT:-../../transfer}
     environment:
       DB_HOST: transfer-db
       POSTGRES_DB: transfer
@@ -130,5 +129,8 @@ services:
       POSTGRES_USER: transfer
       POSTGRES_PASSWORD: transfer
     volumes:
-      - ../../transfer/db/init:/docker-entrypoint-initdb.d:ro
+      - type: bind
+        source: ${TRANSFER_CONTEXT:-../../transfer}/db/init
+        target: /docker-entrypoint-initdb.d
+        read_only: true
     healthcheck: *pgcheck

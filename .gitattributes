@@ -1,0 +1,2 @@
+compose.server.yml text eol=lf
+deploy/release.sh text eol=lf

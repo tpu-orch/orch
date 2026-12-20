@@ -1,0 +1,67 @@
+name: Deploy travel service
+on:
+  workflow_dispatch:
+    inputs:
+      service:
+        description: Compose service to release
+        type: choice
+        options: [travel, orch]
+        required: true
+      digest:
+        description: Image digest (sha256:...)
+        type: string
+        required: true
+  workflow_call:
+    inputs:
+      service:
+        type: string
+        required: true
+      digest:
+        type: string
+        required: true
+    secrets:
+      SSH_PRIVATE_KEY:
+        required: true
+      SSH_KNOWN_HOSTS:
+        required: true
+
+permissions:
+  contents: read
+  packages: read
+
+jobs:
+  deploy:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    concurrency: travel-server
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Deploy service by digest
+        env:
+          SSH_HOST: ${{ vars.SSH_HOST }}
+          SSH_USER: ${{ vars.SSH_USER }}
+          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+          SSH_KNOWN_HOSTS: ${{ secrets.SSH_KNOWN_HOSTS }}
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          SERVICE: ${{ inputs.service }}
+          DIGEST: ${{ inputs.digest }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          current=$(git ls-remote origin refs/heads/main | cut -f1)
+          if [[ "$current" != "$GITHUB_SHA" ]]; then
+            echo "A newer commit is on main, skipping this deployment"
+            exit 0
+          fi
+          [[ "$SERVICE" == orch || "$SERVICE" == travel ]]
+          [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
+          umask 077
+          printf '%s\n' "$SSH_PRIVATE_KEY" > "$RUNNER_TEMP/travel_key"
+          printf '%s\n' "$SSH_KNOWN_HOSTS" > "$RUNNER_TEMP/travel_hosts"
+          trap 'rm -f "$RUNNER_TEMP/travel_key" "$RUNNER_TEMP/travel_hosts"' EXIT
+          manifest=$(sha256sum compose.server.yml | cut -d' ' -f1)
+          printf '%s\n' "$SERVICE" "$DIGEST" "$GITHUB_ACTOR" "$manifest" "$TOKEN" |
+            ssh -T -i "$RUNNER_TEMP/travel_key" -o BatchMode=yes -o ConnectTimeout=20 \
+              -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$RUNNER_TEMP/travel_hosts" \
+              "$SSH_USER@$SSH_HOST" deploy

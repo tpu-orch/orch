@@ -22,7 +22,8 @@ jobs:
       - run: docker compose -f compose.server.yml config --quiet
         env:
           ORCH_DB_PASSWORD: test
-          IMAGE_REF: travel:test
+          ORCH_IMAGE_REF: orch:test
+          TRAVEL_IMAGE_REF: controller:test
 
   publish:
     needs: test
@@ -51,36 +52,13 @@ jobs:
 
   deploy:
     needs: publish
-    runs-on: ubuntu-latest
-    concurrency: travel-server
-    timeout-minutes: 10
     permissions:
       contents: read
       packages: read
-    steps:
-      - uses: actions/checkout@v4
-      - name: Deploy both services by digest
-        env:
-          SSH_HOST: ${{ vars.SSH_HOST }}
-          SSH_USER: ${{ vars.SSH_USER }}
-          SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
-          SSH_KNOWN_HOSTS: ${{ secrets.SSH_KNOWN_HOSTS }}
-          TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          DIGEST: ${{ needs.publish.outputs.digest }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          current=$(git ls-remote origin refs/heads/main | cut -f1)
-          if [[ "$current" != "$GITHUB_SHA" ]]; then
-            echo "A newer commit is on main, skipping this deployment"
-            exit 0
-          fi
-          umask 077
-          printf '%s\n' "$SSH_PRIVATE_KEY" > "$RUNNER_TEMP/travel_key"
-          printf '%s\n' "$SSH_KNOWN_HOSTS" > "$RUNNER_TEMP/travel_hosts"
-          trap 'rm -f "$RUNNER_TEMP/travel_key" "$RUNNER_TEMP/travel_hosts"' EXIT
-          manifest=$(sha256sum compose.server.yml | cut -d' ' -f1)
-          printf '%s\n' "$DIGEST" "$GITHUB_ACTOR" "$manifest" "$TOKEN" |
-            ssh -T -i "$RUNNER_TEMP/travel_key" -o BatchMode=yes -o ConnectTimeout=20 \
-              -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$RUNNER_TEMP/travel_hosts" \
-              "$SSH_USER@$SSH_HOST" deploy
+    uses: ./.github/workflows/deploy.yml
+    with:
+      service: orch
+      digest: ${{ needs.publish.outputs.digest }}
+    secrets:
+      SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+      SSH_KNOWN_HOSTS: ${{ secrets.SSH_KNOWN_HOSTS }}

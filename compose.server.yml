@@ -17,7 +17,7 @@ services:
       retries: 20
 
   orch:
-    image: ${IMAGE_REF:?Set the release image}
+    image: ${ORCH_IMAGE_REF:?Set the orchestrator release image}
     restart: unless-stopped
     environment:
       DATABASE_URL: postgresql+asyncpg://orch:${ORCH_DB_PASSWORD}@orch-db:5432/orch
@@ -35,7 +35,7 @@ services:
       retries: 5
 
   travel:
-    image: ${IMAGE_REF:?Set the release image}
+    image: ${TRAVEL_IMAGE_REF:?Set the controller release image}
     command: ["uvicorn", "src.travel_api:app", "--host", "0.0.0.0", "--port", "8000"]
     restart: unless-stopped
     environment:
