@@ -8,9 +8,13 @@ on:
         options: [travel, orch]
         required: true
       digest:
-        description: Image digest (sha256:...)
+        description: Image digest (sha256:...) for deploy
         type: string
-        required: true
+      operation:
+        description: Deploy an image or restore the previous image for this service
+        type: choice
+        options: [deploy, rollback]
+        default: deploy
   workflow_call:
     inputs:
       service:
@@ -46,6 +50,7 @@ jobs:
           TOKEN: ${{ secrets.GITHUB_TOKEN }}
           SERVICE: ${{ inputs.service }}
           DIGEST: ${{ inputs.digest }}
+          OPERATION: ${{ inputs.operation || 'deploy' }}
         shell: bash
         run: |
           set -euo pipefail
@@ -55,7 +60,11 @@ jobs:
             exit 0
           fi
           [[ "$SERVICE" == orch || "$SERVICE" == travel ]]
-          [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
+          case "$OPERATION" in
+            deploy) [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]] ;;
+            rollback) DIGEST=rollback ;;
+            *) exit 1 ;;
+          esac
           umask 077
           printf '%s\n' "$SSH_PRIVATE_KEY" > "$RUNNER_TEMP/travel_key"
           printf '%s\n' "$SSH_KNOWN_HOSTS" > "$RUNNER_TEMP/travel_hosts"
